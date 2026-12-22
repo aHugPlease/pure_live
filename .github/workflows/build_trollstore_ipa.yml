@@ -1,0 +1,132 @@
+# One-click TrollStore IPA build (no Android/Windows/Linux/quality jobs).
+# Fork this repo (or apply the patched files to your fork), then:
+#   Actions -> "Build TrollStore IPA (iOS)" -> Run workflow
+# Downloads the built IPA from the "pure-live-trollstore-ipa" artifact.
+name: Build TrollStore IPA (iOS)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: trollstore-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    name: Build TrollStore IPA
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode 26 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode_path=$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' -print | sort | tail -n 1)
+          test -n "$xcode_path"
+          sudo xcode-select --switch "$xcode_path/Contents/Developer"
+          xcodebuild -version
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          cache: true
+      - name: Resolve packages
+        run: flutter pub get --enforce-lockfile
+      - name: Generate production AppConfig
+        run: |
+          dart run enven \
+            --env-files .env,.env.prod \
+            --class-name AppConfig
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          raw=$(grep -m1 '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*//')
+          version="${raw%%+*}"
+          build="${raw##*+}"
+          echo "artifact_version=${version}-${build}" >> "$GITHUB_OUTPUT"
+      - name: Build iOS device application
+        run: |
+          flutter build ios \
+            --release \
+            --no-codesign \
+            --dart-define=PURELIVE_BUILD_SOURCE=github-manual
+      - name: Locate built Runner.app
+        id: ios_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_path=$(find build/ios/iphoneos -maxdepth 1 -type d -name 'Runner.app' -print -quit)
+          if [[ -z "$app_path" ]]; then
+            echo "Runner.app not found under build/ios/iphoneos"
+            exit 1
+          fi
+          echo "app_path=$app_path" >> "$GITHUB_OUTPUT"
+      - name: Create TrollStore entitlements
+        shell: bash
+        run: |
+          set -euo pipefail
+          ENT="$RUNNER_TEMP/trollstore-entitlements.plist"
+          cat > "$ENT" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+            "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>get-task-allow</key>
+            <false/>
+          </dict>
+          </plist>
+          PLIST
+          echo "entitlements=$ENT" >> "$GITHUB_ENV"
+      - name: Ad-hoc sign iOS application
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="${{ steps.ios_app.outputs.app_path }}"
+          ENT="$RUNNER_TEMP/trollstore-entitlements.plist"
+          while IFS= read -r item; do
+            base="$item/$(basename "$item" | sed -E 's/\.(framework|appex)$//')"
+            if [[ -e "$base" ]] && file "$base" 2>/dev/null | grep -q "Mach-O"; then
+              codesign -f -s - --entitlements "$ENT" "$base"
+            fi
+          done < <(find "$APP" -type d \( -name '*.framework' -o -name '*.appex' \))
+          while IFS= read -r dylib; do
+            codesign -f -s - --entitlements "$ENT" "$dylib"
+          done < <(find "$APP" -type f -name '*.dylib')
+          codesign -f -s - --entitlements "$ENT" "$APP"
+          codesign --verify --deep --strict "$APP"
+      - name: Package TrollStore IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.artifact_version }}"
+          APP="${{ steps.ios_app.outputs.app_path }}"
+          WORK_DIR="$RUNNER_TEMP/ios-ipa-build"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR/Payload"
+          cp -R "$APP" "$WORK_DIR/Payload/Runner.app"
+          cd "$WORK_DIR"
+          zip -r -q "$GITHUB_WORKSPACE/PureLive-${VERSION}-ios-arm64-trollstore-fixed.ipa" Payload
+      - name: Verify TrollStore IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.artifact_version }}"
+          IPA="PureLive-${VERSION}-ios-arm64-trollstore-fixed.ipa"
+          test -f "$IPA"
+          unzip -l "$IPA" | grep -qE 'Payload/Runner\.app/$'
+          TMPD="$RUNNER_TEMP/ios-ipa-verify"
+          rm -rf "$TMPD"
+          mkdir -p "$TMPD"
+          unzip -q "$IPA" -d "$TMPD"
+          codesign --verify --deep --strict "$TMPD/Payload/Runner.app"
+          ls -lh "$IPA"
+      - name: Upload TrollStore IPA
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pure-live-trollstore-ipa
+          path: PureLive-*-ios-arm64-trollstore-fixed.ipa
+          if-no-files-found: error
+          retention-days: 7

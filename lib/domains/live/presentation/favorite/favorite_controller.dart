@@ -615,6 +615,7 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
       roomsToRefresh,
       showLoading: showLoading,
       invalidateUnverified: true,
+      preserveUnverified: true,
       bypassFailureCooldown: bypassFailureCooldown,
     );
   }
@@ -641,6 +642,7 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
       emitFinish: emitFinish,
       markFullRefresh: true,
       invalidateUnverified: true,
+      preserveUnverified: true,
       bypassFailureCooldown: bypassFailureCooldown,
     );
   }
@@ -698,6 +700,7 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
     bool emitFinish = true,
     bool markFullRefresh = false,
     bool invalidateUnverified = false,
+    bool preserveUnverified = false,
     bool bypassFailureCooldown = false,
   }) {
     if (isClosed) return Future<void>.value();
@@ -715,17 +718,22 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
       final refreshEpoch = _refreshEpoch;
       if (showLoading) loadding.value = true;
       try {
-        final updates = await _refreshRoomDetails(
+        final details = await _refreshRoomDetails(
           rooms,
           refreshEpoch: refreshEpoch,
           bypassFailureCooldown: bypassFailureCooldown,
         );
         if (refreshEpoch != _refreshEpoch || isClosed) return;
+        final updates = details.updates;
 
         try {
           await FavoriteRoomController.to.mutateRoomsDurably((latest) {
             final merged = invalidateUnverified
-                ? mergeAuthoritativeFavoriteRefresh(latest, rooms.map(favoriteRoomIdentity), updates)
+                ? mergeAuthoritativeFavoriteRefresh(
+                    latest,
+                    preserveUnverified ? details.verifiedKeys : rooms.map(favoriteRoomIdentity),
+                    updates,
+                  )
                 : mergeFavoriteRoomUpdates(latest, updates);
             return merged.rooms;
           });
@@ -767,7 +775,7 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
     return operation;
   }
 
-  Future<Map<String, LiveRoom>> _refreshRoomDetails(
+  Future<({Map<String, LiveRoom> updates, Set<String> verifiedKeys})> _refreshRoomDetails(
     List<LiveRoom> rooms, {
     required int refreshEpoch,
     required bool bypassFailureCooldown,
@@ -775,7 +783,7 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
     final valid = rooms
         .where((r) => (r.platform?.isNotEmpty ?? false) && (r.roomId?.isNotEmpty ?? false))
         .toList(growable: false);
-    if (valid.isEmpty) return const <String, LiveRoom>{};
+    if (valid.isEmpty) return (updates: const <String, LiveRoom>{}, verifiedKeys: const <String>{});
 
     final concurrency = RefreshConfigController.normalizeMaxConcurrentRefresh(
       refreshConfigController.maxConcurrentRefresh.value,
@@ -785,6 +793,7 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
     // state while the bounded I/O workers refresh several cards concurrently.
     final siteCache = <String, LiveSite>{};
     final pendingUpdates = <String, LiveRoom>{};
+    final verifiedKeys = <String>{};
     // One entry per room that could not be refreshed. They are reported as a
     // single summary line below: a stack trace per room used to bury the log
     // whenever several rooms were offline, rate-limited or timing out at once.
@@ -807,7 +816,9 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
       },
       shouldCancel: () => refreshEpoch != _refreshEpoch || isClosed,
     );
-    if (refreshEpoch != _refreshEpoch || isClosed) return const <String, LiveRoom>{};
+    if (refreshEpoch != _refreshEpoch || isClosed) {
+      return (updates: const <String, LiveRoom>{}, verifiedKeys: const <String>{});
+    }
     if (failedRooms.isNotEmpty) {
       developer.log(
         'Favorite refresh failed for ${failedRooms.length} room(s): ${summarizeFavoriteRefreshFailures(failedRooms)}',
@@ -816,8 +827,9 @@ class FavoriteController extends LocalReactivePageController<LiveRoom>
     }
     for (final update in results.whereType<({String key, LiveRoom room})>()) {
       pendingUpdates[update.key] = update.room;
+      verifiedKeys.add(update.key);
     }
-    return pendingUpdates;
+    return (updates: pendingUpdates, verifiedKeys: verifiedKeys);
   }
 
   Future<LiveRoom?> _refreshOneRoom(

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:pure_live/core/index.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:pure_live/core/platform/platform_utils.dart';
+import 'package:pure_live/core/storage/hive_pref_util.dart';
 
 class BaseController extends GetxController {
   var pageLoadding = false.obs;
@@ -12,7 +13,28 @@ class BaseController extends GetxController {
   var notLogin = false.obs;
   var errorMsg = "".obs;
   var showCellularBanner = false.obs;
-  static bool neverShowCellularBanner = false;
+
+  static const String _neverShowCellularBannerKey = 'neverShowCellularBanner';
+
+  /// Persisted in Hive so dismissing the cellular banner survives app restarts.
+  /// Previously this was a process-only static bool, so every launch showed it
+  /// again even after the user tapped "never show".
+  static bool get neverShowCellularBanner {
+    try {
+      return HivePrefUtil.getBool(_neverShowCellularBannerKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> dismissCellularBanner() async {
+    try {
+      await HivePrefUtil.setBool(_neverShowCellularBannerKey, true);
+      await HivePrefUtil.flush();
+    } catch (_) {
+      // Persistence is best-effort; the current view still hides the banner.
+    }
+  }
 
   /// The native connectivity read is separate from committing visible state.
   /// Desktop requests retain their existing no-preflight policy.

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:pure_live/core/widgets/refresh_indicators.dart';
 import 'package:pure_live/core/index.dart';
 import 'package:pure_live/core/pagination/base_controller.dart';
@@ -295,8 +297,8 @@ class BasePageView<C extends BasePageScrollAndStateBone<T>, T> extends Stateless
             ),
             TextButton(
               onPressed: () {
-                BaseController.neverShowCellularBanner = true;
                 controller.showCellularBanner.value = false;
+                unawaited(BaseController.dismissCellularBanner());
               },
               child: Text(i18n('never_show'), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
             ),
